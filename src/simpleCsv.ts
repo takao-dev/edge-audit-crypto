@@ -5,7 +5,7 @@
 export interface CsvOptions {
   includeBom?: boolean;
   /**
-   * Neutralize spreadsheet formula injection (e.g. cells starting with =, +, -, @, \t, \r).
+   * Neutralize spreadsheet formula injection after leading whitespace (e.g. =, +, -, @, tab, CR).
    * Enabled by default to prevent arbitrary command execution or data exfiltration in Microsoft Excel.
    */
   preventFormulaInjection?: boolean;
@@ -20,7 +20,7 @@ export function createCsv(
   const escapeCell = (cell: unknown): string => {
     if (cell === null || cell === undefined) return '';
     let str = String(cell);
-    if (sanitizeFormula && str.length > 0 && /^[=+\-@\t\r]/.test(str)) {
+    if (sanitizeFormula && /^[\s\uFEFF]*[=+\-@\t\r]/u.test(str)) {
       str = `'${str}`;
     }
     if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {

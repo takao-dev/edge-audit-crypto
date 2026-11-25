@@ -3,6 +3,7 @@
 ## Audit-chain compatibility and migration
 
 - New audit entries use a `v2_` SHA-256 hash over canonical fields, including the facility ID and explicit null values. Existing pre-v2 rows remain linked as the previous chain head, but `verifyAuditLogChain` reports them as `legacy-hash-version` because the older serialization is ambiguous and cannot be independently verified by this version. Export and preserve the old history and its existing verification evidence before upgrading; record a separately trusted checkpoint before treating the v2 segment as independently verifiable. Rewriting old hashes cannot prove the integrity of the old history.
+- A hash chain is not an external trust anchor. If a database writer can remove the tail or rewrite all rows, the remaining or recomputed chain may still verify. To detect truncation or replacement by that writer, periodically preserve each facility's latest hash in a separate trusted system and verify against that checkpoint. `verifyAuditLogChain` only verifies the records supplied to it.
 
 [![npm version](https://img.shields.io/npm/v/edge-audit-crypto.svg)](https://www.npmjs.com/package/edge-audit-crypto)
 [![npm downloads](https://img.shields.io/npm/dw/edge-audit-crypto.svg)](https://www.npmjs.com/package/edge-audit-crypto)

@@ -32,6 +32,7 @@ export type AuditLogHashRecord = {
   new_value?: string | null;
   previous_hash?: string | null;
   current_hash?: string | null;
+  created_at?: Date | string;
 };
 
 export const buildAuditLogHashInput = (record: AuditLogHashRecord): string => {
@@ -48,8 +49,27 @@ export const buildAuditLogHashInput = (record: AuditLogHashRecord): string => {
   ]);
 };
 
-export const computeAuditLogCurrentHash = async (record: AuditLogHashRecord): Promise<string> =>
-  `v2_${await computeHash(buildAuditLogHashInput(record))}`;
+export const buildAuditLogHashInputV3 = (record: AuditLogHashRecord & { created_at: Date | string }): string => {
+  const createdAt = record.created_at instanceof Date ? record.created_at.toISOString() : record.created_at;
+  if (typeof createdAt !== 'string' || !createdAt) throw new Error('Audit timestamp must be a non-empty string');
+  return JSON.stringify([
+    'edge-audit-chain-v3',
+    record.previous_hash ?? 'genesis',
+    record.user_id,
+    record.facility_id,
+    record.action,
+    record.target_table ?? null,
+    record.target_id ?? null,
+    record.old_value ?? null,
+    record.new_value ?? null,
+    createdAt,
+  ]);
+};
+
+export const computeAuditLogCurrentHash = async (record: AuditLogHashRecord): Promise<string> => {
+  if (record.created_at === undefined) return `v2_${await computeHash(buildAuditLogHashInput(record))}`;
+  return `v3_${await computeHash(buildAuditLogHashInputV3(record as AuditLogHashRecord & { created_at: Date | string }))}`;
+};
 
 export type AuditLogWriteParams = {
   facilityId: number;
@@ -101,7 +121,7 @@ export async function appendAuditLog(
     'INSERT INTO "AuditLog" ' +
     '("user_id", "facility_id", "action", "target_table", "target_id", ' +
     '"old_value", "new_value", "created_at", "previous_hash", "current_hash") ' +
-    'SELECT ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ? ' +
+    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ' +
     'WHERE COALESCE(' +
     '(SELECT "current_hash" FROM "AuditLog" WHERE "facility_id" = ? ORDER BY "id" DESC LIMIT 1), ' +
     "'genesis') = ?";
@@ -115,9 +135,10 @@ export async function appendAuditLog(
       .first<{ current_hash: string | null }>();
 
     const previousHash = lastLog?.current_hash ?? 'genesis';
-    if (previousHash !== 'genesis' && !/^v2_[0-9a-f]{64}$/.test(previousHash) && !/^[0-9a-f]{64}$/.test(previousHash)) {
+    if (previousHash !== 'genesis' && !/^v[23]_[0-9a-f]{64}$/.test(previousHash) && !/^[0-9a-f]{64}$/.test(previousHash)) {
       throw new Error('Audit chain head has an unsupported hash format');
     }
+    const createdAt = new Date().toISOString();
     const currentHash = await computeAuditLogCurrentHash({
       user_id: userId,
       facility_id: params.facilityId,
@@ -127,6 +148,7 @@ export async function appendAuditLog(
       old_value: oldStoredValue,
       new_value: newStoredValue,
       previous_hash: previousHash,
+      created_at: createdAt,
     });
 
     const result = await env.DB.prepare(appendStatement)
@@ -138,6 +160,7 @@ export async function appendAuditLog(
         params.targetId ?? null,
         oldStoredValue,
         newStoredValue,
+        createdAt,
         previousHash,
         currentHash,
         params.facilityId,
@@ -155,7 +178,7 @@ export async function appendAuditLog(
 
       return {
         id: inserted?.id ?? result.meta.last_row_id,
-        created_at: inserted?.created_at ?? new Date().toISOString(),
+        created_at: inserted?.created_at ?? createdAt,
         current_hash: currentHash,
       };
     }

@@ -3,7 +3,7 @@ import { computeAuditLogCurrentHash, type AuditLogHashRecord } from './audit.js'
 export type AuditLogVerificationIssue = {
   facilityId: number;
   auditLogId: number;
-  kind: 'missing-current-hash' | 'previous-hash-mismatch' | 'current-hash-mismatch' | 'legacy-hash-version';
+  kind: 'missing-current-hash' | 'previous-hash-mismatch' | 'current-hash-mismatch' | 'legacy-hash-version' | 'unbound-timestamp';
   message: string;
 };
 
@@ -62,19 +62,29 @@ export const verifyAuditLogChain = async (
         });
       }
 
-      if (!/^v2_[0-9a-f]{64}$/.test(record.current_hash)) {
+      if (!/^v[23]_[0-9a-f]{64}$/.test(record.current_hash)) {
         issues.push({ facilityId, auditLogId: record.id, kind: 'legacy-hash-version', message: 'record uses the pre-v2 ambiguous hash format and cannot be independently verified' });
         expectedPreviousHash = record.current_hash;
         continue;
       }
 
-      const expectedCurrentHash = await computeAuditLogCurrentHash(record);
+      const isV2 = record.current_hash.startsWith('v2_');
+      const { created_at: _createdAt, ...hashFields } = record;
+      const expectedCurrentHash = await computeAuditLogCurrentHash(isV2 ? hashFields : record);
       if (record.current_hash !== expectedCurrentHash) {
         issues.push({
           facilityId,
           auditLogId: record.id,
           kind: 'current-hash-mismatch',
           message: 'current_hash does not match the serialized audit log values',
+        });
+      }
+      if (isV2) {
+        issues.push({
+          facilityId,
+          auditLogId: record.id,
+          kind: 'unbound-timestamp',
+          message: 'created_at is not covered by this v2 record hash',
         });
       }
 

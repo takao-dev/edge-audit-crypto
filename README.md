@@ -2,8 +2,9 @@
 
 ## Audit-chain compatibility and migration
 
-- New audit entries use a `v2_` SHA-256 hash over canonical fields, including the facility ID and explicit null values. Existing pre-v2 rows remain linked as the previous chain head, but `verifyAuditLogChain` reports them as `legacy-hash-version` because the older serialization is ambiguous and cannot be independently verified by this version. Export and preserve the old history and its existing verification evidence before upgrading; record a separately trusted checkpoint before treating the v2 segment as independently verifiable. Rewriting old hashes cannot prove the integrity of the old history.
+- New audit entries use a `v3_` SHA-256 hash over canonical fields, including the facility ID, explicit null values, and `created_at`. Existing v2 rows remain linked and their old fields are still checked, but `verifyAuditLogChain` reports `unbound-timestamp` because v2 did not protect `created_at`. Pre-v2 rows are reported as `legacy-hash-version` because their serialization is ambiguous. Preserve the old history and verification evidence before upgrading; record a separately trusted checkpoint before treating the v3 segment as independently verifiable. Rewriting old hashes cannot prove the integrity of old history.
 - A hash chain is not an external trust anchor. If a database writer can remove the tail or rewrite all rows, the remaining or recomputed chain may still verify. To detect truncation or replacement by that writer, periodically preserve each facility's latest hash in a separate trusted system and verify against that checkpoint. `verifyAuditLogChain` only verifies the records supplied to it.
+- ZIP generation rejects absolute paths, traversal, Windows device names, alternate data stream syntax, and path components ending in dots or spaces. Duplicate names are checked case-insensitively after Unicode normalization to avoid extraction collisions on common filesystems.
 
 [![npm version](https://img.shields.io/npm/v/edge-audit-crypto.svg)](https://www.npmjs.com/package/edge-audit-crypto)
 [![npm downloads](https://img.shields.io/npm/dw/edge-audit-crypto.svg)](https://www.npmjs.com/package/edge-audit-crypto)
@@ -27,6 +28,7 @@ Modern edge runtimes like Cloudflare Workers and D1 have strict constraints: bun
 2. **Zero-Downtime AES-256-GCM Field-Level Encryption (`encryptField`, `decryptField`)**
    - Authenticated encryption (AEAD) using the standard Web Crypto API.
    - 28-byte envelope format (`12-byte IV + ciphertext + 16-byte Auth Tag`) serialized as URL-safe Base64.
+   - Optional `additionalData` binds ciphertext to a stable tenant, record, and field context; pass the identical value on decryption and key rotation to prevent valid ciphertext from being swapped between fields. Existing callers that omit it remain compatible but do not get field-context binding.
    - Dual-mode decryption with `allowLegacyPlaintext`: enables live, zero-downtime database field encryption migrations without batch offline downtime.
 3. **Ultra-Lightweight Edge PDF & ZIP Generators (`createTextPdf`, `createStoredMultiZip`)**
    - Zero-dependency PDF 1.4 generation in standard edge JavaScript without heavy canvas/WASM dependencies.

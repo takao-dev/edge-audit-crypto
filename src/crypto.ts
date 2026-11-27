@@ -34,7 +34,8 @@ async function getCryptoKey(
  */
 export async function encryptField(
   plainText: string | null | undefined,
-  masterKeyBase64: string
+  masterKeyBase64: string,
+  options: EncryptFieldOptions = {}
 ): Promise<string | null | undefined> {
   if (!plainText) return plainText;
 
@@ -43,7 +44,9 @@ export async function encryptField(
 
   const key = await getCryptoKey(masterKeyBase64, 'encrypt');
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data);
+  const algorithm: AesGcmParams = { name: 'AES-GCM', iv };
+  if (options.additionalData !== undefined) algorithm.additionalData = encoder.encode(options.additionalData);
+  const encrypted = await crypto.subtle.encrypt(algorithm, key, data);
 
   const combined = new Uint8Array(iv.length + encrypted.byteLength);
   combined.set(iv);
@@ -58,7 +61,11 @@ export type DecryptFieldOptions = {
    * migration. This must be explicitly enabled by the deployment binding.
    */
   allowLegacyPlaintext?: boolean;
+  /** Stable field/record context authenticated with AES-GCM, for example `tenant:42:user:7:email`. */
+  additionalData?: string;
 };
+
+export type EncryptFieldOptions = Pick<DecryptFieldOptions, 'additionalData'>;
 
 export const allowsLegacyPlaintextFields = (env: {
   ALLOW_LEGACY_PLAINTEXT_FIELDS?: string;
@@ -75,10 +82,11 @@ export function isLikelyEncryptedField(value: string): boolean {
 
 export async function normalizePublicIdentifier(
   value: string | null | undefined,
-  masterKeyBase64?: string
+  masterKeyBase64?: string,
+  options: DecryptFieldOptions = {}
 ): Promise<string | null | undefined> {
   if (!value || !masterKeyBase64 || !isLikelyEncryptedField(value)) return value;
-  return (await decryptField(value, masterKeyBase64)) ?? null;
+  return (await decryptField(value, masterKeyBase64, options)) ?? null;
 }
 
 export async function decryptField(
@@ -104,7 +112,9 @@ export async function decryptField(
     const iv = combined.slice(0, 12);
     const data = combined.slice(12);
     const key = await getCryptoKey(masterKeyBase64, 'decrypt');
-    const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+    const algorithm: AesGcmParams = { name: 'AES-GCM', iv };
+    if (options.additionalData !== undefined) algorithm.additionalData = new TextEncoder().encode(options.additionalData);
+    const decrypted = await crypto.subtle.decrypt(algorithm, key, data);
     return new TextDecoder().decode(decrypted);
   } catch {
     if (options.allowLegacyPlaintext) {
@@ -179,6 +189,6 @@ export async function rotateEncryptedField(
 ): Promise<string | null> {
   const decrypted = await decryptField(ciphertext, oldMasterKeyBase64, options);
   if (decrypted === null || decrypted === undefined) return null;
-  const reEncrypted = await encryptField(decrypted, newMasterKeyBase64);
+  const reEncrypted = await encryptField(decrypted, newMasterKeyBase64, { additionalData: options?.additionalData });
   return reEncrypted ?? null;
 }

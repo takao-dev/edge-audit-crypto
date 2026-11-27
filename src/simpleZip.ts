@@ -42,12 +42,21 @@ export const createStoredMultiZip = (entries: ReadonlyArray<StoredZipFileEntry>)
       throw new TypeError('ZIP entries require a string filename and string or Uint8Array content');
     }
     const namePath = entry.filename.replace(/\\/g, '/');
-    if (!namePath || namePath.startsWith('/') || /^[A-Za-z]:/.test(namePath) || /[\u0000-\u001f\u007f]/.test(namePath) || namePath.split('/').some((part: string) => part === '' || part === '.' || part === '..')) {
+    const parts = namePath.split('/');
+    const unsafeWindowsName = parts.some((part: string) => {
+      const trimmedPart = part.replace(/[ .]+$/g, '');
+      const deviceName = trimmedPart.split('.')[0].replace(/[ .]+$/g, '').toUpperCase();
+      return !part || part === '.' || part === '..' || part.endsWith(' ') || part.endsWith('.') ||
+        /[<>:"|?*]/.test(part) || /[\u0000-\u001f\u007f]/.test(part) ||
+        /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/.test(deviceName);
+    });
+    if (!namePath || namePath.startsWith('/') || /^[A-Za-z]:/.test(namePath) || unsafeWindowsName) {
       throw new Error('ZIP entry filenames must be safe relative paths');
     }
-    if (seenNames.has(namePath)) throw new Error('ZIP entry filenames must be unique');
-    seenNames.add(namePath);
-    const name = encoder.encode(entry.filename);
+    const uniqueName = namePath.normalize('NFC').toLowerCase();
+    if (seenNames.has(uniqueName)) throw new Error('ZIP entry filenames must be unique');
+    seenNames.add(uniqueName);
+    const name = encoder.encode(namePath);
     const data = typeof entry.content === 'string' ? encoder.encode(entry.content) : entry.content;
     totalDataBytes += data.byteLength;
     if (name.byteLength > 65_535 || data.byteLength > 0xffff_ffff || localOffset > 0xffff_ffff || totalDataBytes > 100 * 1024 * 1024) {

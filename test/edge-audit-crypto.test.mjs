@@ -55,6 +55,18 @@ test('field-level encryption round-trips, detects ciphertext shape, and supports
   assert.equal(await normalizePublicIdentifier(undefined, masterKey), undefined);
 });
 
+test('field encryption can bind ciphertext to stable tenant and record context', async () => {
+  const context = 'tenant:42:user:7:email';
+  const ciphertext = await encryptField('user@example.com', masterKey, { additionalData: context });
+  assert.equal(await decryptField(ciphertext, masterKey, { additionalData: context }), 'user@example.com');
+  assert.equal(await decryptField(ciphertext, masterKey), null);
+  assert.equal(await decryptField(ciphertext, masterKey, { additionalData: 'tenant:42:user:8:email' }), null);
+
+  const rotated = await rotateEncryptedField(ciphertext, masterKey, masterKey, { additionalData: context });
+  assert.equal(await decryptField(rotated, masterKey, { additionalData: context }), 'user@example.com');
+  assert.equal(await normalizePublicIdentifier(ciphertext, masterKey, { additionalData: context }), 'user@example.com');
+});
+
 test('optimistic CAS audit log append and PII-free chain verifier detect tampering', async () => {
   assert.equal(
     buildAuditLogHashInput({
@@ -105,8 +117,9 @@ test('optimistic CAS audit log append and PII-free chain verifier detect tamperi
           const targetId = values[4];
           const oldValue = values[5];
           const newValue = values[6];
-          const previousHash = String(values[7]);
-          const currentHash = String(values[8]);
+          const createdAt = String(values[7]);
+          const previousHash = String(values[8]);
+          const currentHash = String(values[9]);
           const expectedPrevious =
             rows.filter((r) => r.facility_id === facilityId).at(-1)?.current_hash ?? 'genesis';
           if (previousHash !== expectedPrevious) {
@@ -123,7 +136,7 @@ test('optimistic CAS audit log append and PII-free chain verifier detect tamperi
             new_value: newValue,
             previous_hash: previousHash,
             current_hash: currentHash,
-            created_at: new Date().toISOString(),
+            created_at: createdAt,
           };
           rows.push(row);
           return { meta: { changes: 1, last_row_id: row.id } };
@@ -157,10 +170,11 @@ test('optimistic CAS audit log append and PII-free chain verifier detect tamperi
     ...row,
     created_at: index === 0 ? '2030-01-01T00:00:00Z' : '2020-01-01T00:00:00Z',
   })));
-  assert.equal(timestampReordered.ok, true);
+  assert.equal(timestampReordered.ok, false);
+  assert.deepEqual(timestampReordered.issues.map((issue) => issue.kind), ['current-hash-mismatch', 'current-hash-mismatch']);
 
   // Tamper middle log
-  const tampered = rows.map((r, i) => (i === 0 ? { ...r, current_hash: `v2_${'0'.repeat(64)}` } : r));
+  const tampered = rows.map((r, i) => (i === 0 ? { ...r, current_hash: `v3_${'0'.repeat(64)}` } : r));
   const invalid = await verifyAuditLogChain(tampered);
   assert.equal(invalid.ok, false);
   assert.deepEqual(
@@ -170,7 +184,7 @@ test('optimistic CAS audit log append and PII-free chain verifier detect tamperi
   assert.ok(await computeAuditLogCurrentHash(rows[0]));
 });
 
-test('append starts the v2 chain after legacy history and reports that history as unverifiable', async () => {
+test('append starts the v3 chain after legacy history and reports that history as unverifiable', async () => {
   const legacyHead = 'a'.repeat(64);
   let values = [];
   let insertedValues = [];
@@ -189,11 +203,11 @@ test('append starts the v2 chain after legacy history and reports that history a
     },
   };
   const appended = await appendAuditLog({ DB }, 1, { facilityId: 1, action: 'update', targetTable: 'users' });
-  assert.match(appended.current_hash, /^v2_[0-9a-f]{64}$/);
+  assert.match(appended.current_hash, /^v3_[0-9a-f]{64}$/);
   assert.equal(insertedValues.includes(legacyHead), true);
   const result = await verifyAuditLogChain([
     { id: 1, user_id: 1, facility_id: 1, action: 'create', target_table: 'users', previous_hash: 'genesis', current_hash: legacyHead, old_value: null, new_value: null, created_at: '' },
-    { id: 2, user_id: 1, facility_id: 1, action: 'update', target_table: 'users', previous_hash: legacyHead, current_hash: appended.current_hash, old_value: null, new_value: null, created_at: '' },
+    { id: 2, user_id: 1, facility_id: 1, action: 'update', target_table: 'users', previous_hash: legacyHead, current_hash: appended.current_hash, old_value: null, new_value: null, created_at: insertedValues[7] },
   ]);
   assert.equal(result.ok, false);
   assert.deepEqual(result.issues.map((issue) => issue.kind), ['legacy-hash-version']);
@@ -222,7 +236,14 @@ test('createTextPdf and createStoredMultiZip produce valid binary outputs', () =
   // Total entries in central directory (offset -22 + 8)
   assert.equal(multiView.getUint16(multiZip.byteLength - 22 + 8, true), 2);
   assert.throws(() => createStoredZip('../escape.txt', 'x'), /safe relative paths/i);
+  assert.throws(() => createStoredZip('.. /escape.txt', 'x'), /safe relative paths/i);
+  assert.throws(() => createStoredZip('folder... /escape.txt', 'x'), /safe relative paths/i);
+  assert.throws(() => createStoredZip('CON.txt', 'x'), /safe relative paths/i);
+  assert.throws(() => createStoredZip('COM¹.txt', 'x'), /safe relative paths/i);
+  assert.throws(() => createStoredZip('CONIN$', 'x'), /safe relative paths/i);
+  assert.throws(() => createStoredZip('folder/stream:data', 'x'), /safe relative paths/i);
   assert.throws(() => createStoredMultiZip([{ filename: 'same.txt', content: '' }, { filename: 'same.txt', content: '' }]), /must be unique/i);
+  assert.throws(() => createStoredMultiZip([{ filename: 'A.txt', content: '' }, { filename: 'a.txt', content: '' }]), /must be unique/i);
 });
 
 test('computeBlindIndex and rotateEncryptedField support searchable FLE and key rotation', async () => {
@@ -338,7 +359,7 @@ test('verifyAuditLogChain detects broken hash chains and malformed links', async
       action: 'INIT',
       created_at: new Date('2026-01-01'),
       previous_hash: 'genesis',
-      current_hash: `v2_${'0'.repeat(64)}`,
+      current_hash: `v3_${'0'.repeat(64)}`,
     },
   ];
   const r1 = await verifyAuditLogChain(tamperedLogs);
@@ -370,7 +391,7 @@ test('verifyAuditLogChain detects broken hash chains and malformed links', async
       action: 'INIT',
       created_at: new Date('2026-01-01'),
       previous_hash: 'broken-genesis',
-      current_hash: `v2_${'0'.repeat(64)}`,
+      current_hash: `v3_${'0'.repeat(64)}`,
     },
   ];
   const r3 = await verifyAuditLogChain(brokenPrevLogs);

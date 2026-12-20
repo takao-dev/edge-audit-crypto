@@ -76,6 +76,6 @@
     "url": "git+https://github.com/takao-dev/edge-audit-crypto.git"
   },
   "devDependencies": {
-    "typescript": "^5.8.2"
+    "typescript": "^7.0.2"
   }
 }
